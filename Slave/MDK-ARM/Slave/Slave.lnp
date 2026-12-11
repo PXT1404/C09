@@ -1,0 +1,22 @@
+--cpu Cortex-M3
+"slave\startup_stm32f103xb.o"
+"slave\main.o"
+"slave\stm32f1xx_it.o"
+"slave\stm32f1xx_hal_msp.o"
+"slave\stm32f1xx_hal_gpio_ex.o"
+"slave\stm32f1xx_hal_uart.o"
+"slave\stm32f1xx_hal.o"
+"slave\stm32f1xx_hal_rcc.o"
+"slave\stm32f1xx_hal_rcc_ex.o"
+"slave\stm32f1xx_hal_gpio.o"
+"slave\stm32f1xx_hal_dma.o"
+"slave\stm32f1xx_hal_cortex.o"
+"slave\stm32f1xx_hal_pwr.o"
+"slave\stm32f1xx_hal_flash.o"
+"slave\stm32f1xx_hal_flash_ex.o"
+"slave\stm32f1xx_hal_exti.o"
+"slave\system_stm32f1xx.o"
+--strict --scatter "Slave\Slave.sct"
+--summary_stderr --info summarysizes --map --load_addr_map_info --xref --callgraph --symbols
+--info sizes --info totals --info unused --info veneers
+--list "Slave.map" -o Slave\Slave.axf
