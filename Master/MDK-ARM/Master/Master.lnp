@@ -2,6 +2,7 @@
 "master\startup_stm32f103xb.o"
 "master\main.o"
 "master\gpio.o"
+"master\dma.o"
 "master\usart.o"
 "master\stm32f1xx_it.o"
 "master\stm32f1xx_hal_msp.o"
