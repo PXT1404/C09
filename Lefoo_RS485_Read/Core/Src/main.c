@@ -44,12 +44,12 @@ UART_HandleTypeDef huart1;
 
 /* USER CODE BEGIN PV */
 // Khung l?nh h?i d?c 2 thanh ghi t? d?a ch? 0x0000 (Slave ID = 1)
-uint8_t tx_cmd[8] = {0x01, 0x03, 0x00, 0x00, 0x00, 0x02, 0xC4, 0x0B};
-uint8_t rx_buf[9]; // B? d?m nh?n 9 byte ph?n h?i
+uint8_t tx_cmd[8] = {0x01, 0x03, 0x00, 0x01, 0x00, 0x02, 0x95, 0xCB};
+uint8_t rx_buf[9];
 
-float humidity = 0.0f;
 float temperature = 0.0f;
-uint8_t read_status = 0; // 1 = Thành công, 0 = L?i/M?t k?t n?i
+float humidity = 0.0f;
+uint8_t read_status = 0;
 
 /* USER CODE END PV */
 
@@ -102,29 +102,28 @@ int main(void)
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
+
   while (1)
   {
-		// Xoa sach bo dem nhan truoc moi lan gui moi
-		for(int i =0 ; i < 9; i++) {
-			rx_buf[i]=0;
+		for(int i = 0; i < 9; i++) {
+			rx_buf[i] = 0;
 		}
 		
-		// Gui 8 byte yeu cau qua UART1 (Mach tu dong chuyen sang che do phat)
 		HAL_UART_Transmit(&huart1, tx_cmd, 8, 100);
 		
-		// Cho nhan dung 9 byte phan hoi trong toi da 300ms (Mach tu dong chuyen sang che do thu)
-		if( HAL_UART_Receive(&huart1, rx_buf, 9, 300) == HAL_OK){
-			// Kiem tra ID, Function, Size Data
-			if(rx_buf[0] == 0x01 && rx_buf[1] == 0x03 && rx_buf[2] == 0x04) {
-				// Ghep 2 byte do am (Byte 3 la cao, Byte 4 la thap)
-				uint16_t raw_humi = ((uint16_t)rx_buf[3] << 8) | rx_buf[4];
+		// Xoa rac/co loi (Overrun/Noise) phat sinh luc module RS485 dao chieu
+		__HAL_UART_CLEAR_OREFLAG(&huart1);
+		(void)huart1.Instance->DR;
+		
+		if(HAL_UART_Receive(&huart1, rx_buf, 9, 300) == HAL_OK)
+		{
+			if(rx_buf[0] == 0x01 && rx_buf[1] == 0x03 && rx_buf[2] == 0x04)
+			{
+				int16_t raw_temp = (int16_t)(((uint16_t)rx_buf[3] << 8) | rx_buf[4]);
+				uint16_t raw_humi = ((uint16_t)rx_buf[5] << 8) | rx_buf[6];
 				
-				// Ghet 2 byte nhiet do (byte 5 la cao, Byte 6 la thap)
-				int16_t raw_temp = (int16_t) (((uint16_t)rx_buf[5] << 8) | rx_buf[6]);
-				
-				// Chia 10.0f de lay 1 chu si thap phan
-				humidity = raw_humi/10.0f;
-				temperature = raw_temp/10.0f;
+				temperature = raw_temp / 10.0f;
+				humidity = raw_humi / 10.0f;
 				read_status = 1;
 			}
 			else
@@ -133,11 +132,12 @@ int main(void)
 			}
 		}
 		else
-    {
-        read_status = 0; // Timeout - Không nh?n du?c ph?n h?i t? c?m bi?n
-    }
-    /* USER CODE END WHILE */
+		{
+			read_status = 0;
+		}
+
 		HAL_Delay(1000);
+    /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
   }
