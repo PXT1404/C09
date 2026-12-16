@@ -35,11 +35,11 @@ UART_HandleTypeDef huart2;
 DMA_HandleTypeDef hdma_usart1_rx;
 
 /* USER CODE BEGIN PV */
-#define SLAVE_ID         3      // C? d?nh ID c?a bo Slave n�y l� 3
+#define SLAVE_ID         2      // C? d?nh ID c?a bo Slave n�y l� 3
 #define RX_BUFFER_SIZE   64
 #define HOLDING_REG_SIZE 4      // S? lu?ng thanh ghi d? li?u c?m bi?n c?a Slave 3
 
-uint16_t sensorData[HOLDING_REG_SIZE] = {125, 480, 330, 999}; // V� d? 4 gi� tr? c?m bi?n
+uint16_t sensorData[HOLDING_REG_SIZE] = {444, 333, 222, 111}; // V� d? 4 gi� tr? c?m bi?n
 
 // Bi?n ph?c v? Modbus RTU tr�n USART2 (DMA + IDLE)
 uint8_t rxBuffer[RX_BUFFER_SIZE];

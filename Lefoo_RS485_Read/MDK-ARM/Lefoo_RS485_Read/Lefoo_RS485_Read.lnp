@@ -1,0 +1,22 @@
+--cpu Cortex-M3
+"lefoo_rs485_read\startup_stm32f103xb.o"
+"lefoo_rs485_read\main.o"
+"lefoo_rs485_read\stm32f1xx_it.o"
+"lefoo_rs485_read\stm32f1xx_hal_msp.o"
+"lefoo_rs485_read\stm32f1xx_hal_gpio_ex.o"
+"lefoo_rs485_read\stm32f1xx_hal_uart.o"
+"lefoo_rs485_read\stm32f1xx_hal.o"
+"lefoo_rs485_read\stm32f1xx_hal_rcc.o"
+"lefoo_rs485_read\stm32f1xx_hal_rcc_ex.o"
+"lefoo_rs485_read\stm32f1xx_hal_gpio.o"
+"lefoo_rs485_read\stm32f1xx_hal_dma.o"
+"lefoo_rs485_read\stm32f1xx_hal_cortex.o"
+"lefoo_rs485_read\stm32f1xx_hal_pwr.o"
+"lefoo_rs485_read\stm32f1xx_hal_flash.o"
+"lefoo_rs485_read\stm32f1xx_hal_flash_ex.o"
+"lefoo_rs485_read\stm32f1xx_hal_exti.o"
+"lefoo_rs485_read\system_stm32f1xx.o"
+--strict --scatter "Lefoo_RS485_Read\Lefoo_RS485_Read.sct"
+--summary_stderr --info summarysizes --map --load_addr_map_info --xref --callgraph --symbols
+--info sizes --info totals --info unused --info veneers
+--list "Lefoo_RS485_Read.map" -o Lefoo_RS485_Read\Lefoo_RS485_Read.axf
