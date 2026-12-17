@@ -16,6 +16,13 @@
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
+typedef struct {
+    float nhiet_do;       // VD: 28.5 (°C)
+    float do_am;          // VD: 65.2 (%)
+    float ap_suat;        // VD: 1013.25 (hPa)
+    float cuong_do_uv;    // VD: 5.4 (chỉ số UV) hoặc dùng uint16_t nếu đọc ADC thô
+    uint8_t cong_tac_gio; // Trạng thái 0 hoặc 1 (Tắt/Bật)
+} SensorData_t;
 
 /* USER CODE END PTD */
 
@@ -41,6 +48,7 @@ DMA_HandleTypeDef hdma_usart1_rx;
 
 uint16_t sensorData[HOLDING_REG_SIZE] = {444, 333, 222, 111}; // V� d? 4 gi� tr? c?m bi?n
 
+SensorData_t cam_bien = {0}; // Khởi tạo tất cả các giá trị ban đầu bằng 0
 // Bi?n ph?c v? Modbus RTU tr�n USART2 (DMA + IDLE)
 uint8_t rxBuffer[RX_BUFFER_SIZE];
 uint8_t modbusFrame[RX_BUFFER_SIZE];
@@ -272,7 +280,6 @@ int main(void)
   MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
 	RS485_StartReceive();                         // Lắng nghe Modbus Master trên USART1 (PA9/PA10)
-  HAL_UART_Receive_IT(&huart2, &s_nxt_byte, 1); // Lắng nghe màn hình Nextion trên USART2 (PA2/PA3)
   /* USER CODE END 2 */
 
   /* Infinite loop */

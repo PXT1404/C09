@@ -61,6 +61,14 @@ void Error_Handler(void);
 #define cong_tac_gio_GPIO_Port GPIOA
 #define A_Press_Pin GPIO_PIN_1
 #define A_Press_GPIO_Port GPIOA
+#define Lefoo_Tx_Pin GPIO_PIN_2
+#define Lefoo_Tx_GPIO_Port GPIOA
+#define Lefoo_Rx_Pin GPIO_PIN_3
+#define Lefoo_Rx_GPIO_Port GPIOA
+#define Slave_Tx_Pin GPIO_PIN_9
+#define Slave_Tx_GPIO_Port GPIOA
+#define Slave_Rx_Pin GPIO_PIN_10
+#define Slave_Rx_GPIO_Port GPIOA
 
 /* USER CODE BEGIN Private defines */
 
