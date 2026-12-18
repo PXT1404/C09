@@ -1,8 +1,8 @@
 /* USER CODE BEGIN Header */
 /**
   ******************************************************************************
-  * @file           : main.c (Master)
-  * @brief          : STM32F1 Master - Nextion (USART1) + Modbus RTU RS485 Auto (USART2)
+  * @file           : main.c (Slave ID 1)
+  * @brief          : STM32F1 Slave - Doc cam bien (ADC1/GPIO) + Modbus RTU (USART1)
   ******************************************************************************
   */
 /* USER CODE END Header */
@@ -11,9 +11,10 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include <stdio.h>
+#include <string.h>
 #include "a_press.h"
-#include "a_press.c"
+#include "modbus_crc.h"
+#include "Lefoo.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -21,15 +22,17 @@
 typedef struct {
     float nhiet_do;       // VD: 28.5 (°C)
     float do_am;          // VD: 65.2 (%)
-    float ap_suat;        // VD: 1013.25 (hPa)
-    float cuong_do_uv;    // VD: 5.4 (chỉ số UV) hoặc dùng uint16_t nếu đọc ADC thô
+    float ap_suat;        // VD: -100.0 đến +100.0 (Pa)
+    float cuong_do_uv;    // VD: 5.4 (chỉ số UV)
     uint8_t cong_tac_gio; // Trạng thái 0 hoặc 1 (Tắt/Bật)
 } SensorData_t;
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-
+#define SLAVE_ID          1
+#define RX_BUFFER_SIZE    64
+#define HOLDING_REG_SIZE  5   // 0: nhiet_do, 1: do_am, 2: ap_suat, 3: uv, 4: cong_tac_gio
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -42,61 +45,145 @@ ADC_HandleTypeDef hadc1;
 
 UART_HandleTypeDef huart1;
 UART_HandleTypeDef huart2;
+DMA_HandleTypeDef hdma_usart1_rx;
 
 /* USER CODE BEGIN PV */
-volatile uint8_t g_req_from_nextion = 0;
-volatile uint8_t g_slave_resp_ready = 0;
-
-static uint8_t  s_nxt_byte;
-static uint8_t  s_nxt_buf[16];
-static uint8_t  s_nxt_idx = 0;
-
-static uint8_t  s_mb_byte;
-static uint8_t  s_mb_rx_buf[32];
-static uint16_t s_mb_rx_idx = 0;
-static uint32_t s_mb_last_tick = 0;
-
 SensorData_t cam_bien = {0};
-A_Press_State_t press_state; // Bien luu trang thaia bo loc EMA
-A_Press_Result_t press_result; // Bien luu day du raw, Volt, Pa
+A_Press_State_t press_state;
+A_Press_Result_t press_result;
+
+/* Mảng thanh ghi Holding Register phục vụ Modbus hàm 0x03 */
+uint16_t sensorData[HOLDING_REG_SIZE] = {0};
+
+/* Biến phục vụ nhận Modbus RTU trên USART1 (DMA + IDLE) */
+uint8_t rxBuffer[RX_BUFFER_SIZE];
+uint8_t modbusFrame[RX_BUFFER_SIZE];
+volatile uint16_t frameLength = 0;
+volatile uint8_t isFrameReceived = 0;
+
+/* Biến thời gian đọc cảm biến không làm treo vòng lặp (thay cho HAL_Delay) */
+uint32_t last_sensor_tick = 0;
+uint32_t last_lefoo_tick = 0;
+
+Lefoo_State_t lefoo_state;     
+Lefoo_Result_t lefoo_result;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
+static void MX_DMA_Init(void);
 static void MX_USART1_UART_Init(void);
 static void MX_USART2_UART_Init(void);
 static void MX_ADC1_Init(void);
 /* USER CODE BEGIN PFP */
-uint16_t Modbus_CRC16(const uint8_t *buf, uint16_t len);
-void Master_UART_InitRx(void);
-void Master_Nextion_SetNumber(uint16_t val);
-void Master_SendModbusRead(uint8_t slave_id, uint16_t reg_addr, uint16_t reg_cnt);
-void Master_ProcessModbusFrame(void);
+static void RS485_SendFrame(UART_HandleTypeDef *huart, const uint8_t *buf, uint16_t len);
+void RS485_StartReceive(void);
+void Slave_UpdateModbusRegisters(void);
+void Slave_CheckAndReply(uint8_t *frame, uint16_t len);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-uint16_t Modbus_CRC16(const uint8_t *buf, uint16_t len) {
-    uint16_t crc = 0xFFFF;
-    for (uint16_t pos = 0; pos < len; pos++) {
-        crc ^= (uint16_t)buf[pos];
-        for (int i = 8; i != 0; i--) {
-            if ((crc & 0x0001) != 0) {
-                crc >>= 1;
-                crc ^= 0xA001;
-            } else {
-                crc >>= 1;
-            }
-        }
+
+/* Module TTL-to-RS485 tự động chuyển hướng TX/RX: chờ truyền xong bit cuối bằng UART_FLAG_TC */
+static void RS485_SendFrame(UART_HandleTypeDef *huart, const uint8_t *buf, uint16_t len)
+{
+    HAL_UART_Transmit(huart, (uint8_t *)buf, len, 100);
+    while (__HAL_UART_GET_FLAG(huart, UART_FLAG_TC) == RESET)
+    {
     }
-    return crc;
 }
 
-// Module TTL-to-RS485 tự động chuyển hướng TX/RX: chờ truyền xong bit cuối bằng UART_FLAG_TC
-static void RS485_SendFrame(UART_HandleTypeDef *huart, const uint8_t *buf, uint16_t len) {
-    HAL_UART_Transmit(huart, (uint8_t *)buf, len, 100);
-    while (__HAL_UART_GET_FLAG(huart, UART_FLAG_TC) == RESET) {
+/* Khởi động nhận Modbus trên USART1 bằng DMA + Ngắt IDLE */
+void RS485_StartReceive(void)
+{
+    HAL_UARTEx_ReceiveToIdle_DMA(&huart1, rxBuffer, RX_BUFFER_SIZE);
+    __HAL_DMA_DISABLE_IT(huart1.hdmarx, DMA_IT_HT);
+}
+
+/* Đóng gói dữ liệu từ struct cam_bien sang mảng 16-bit sensorData[] để gửi qua Modbus */
+void Slave_UpdateModbusRegisters(void)
+{
+    sensorData[0] = (uint16_t)((int16_t)(cam_bien.nhiet_do * 10.0f));     // Thanh ghi 0x0000
+    sensorData[1] = (uint16_t)((int16_t)(cam_bien.do_am * 10.0f));        // Thanh ghi 0x0001
+    sensorData[2] = (uint16_t)((int16_t)(cam_bien.ap_suat * 10.0f));      // Thanh ghi 0x0002 (hỗ trợ số âm)
+    sensorData[3] = (uint16_t)((int16_t)(cam_bien.cuong_do_uv * 10.0f));  // Thanh ghi 0x0003
+    sensorData[4] = (uint16_t)cam_bien.cong_tac_gio;                      // Thanh ghi 0x0004 (0 hoặc 1)
+}
+
+/* Kiểm tra đúng Master gọi SLAVE_ID thì phản hồi dữ liệu */
+void Slave_CheckAndReply(uint8_t *frame, uint16_t len)
+{
+    if (len < 8U || frame[0] != SLAVE_ID)
+    {
+        return;
+    }
+
+    if (Modbus_CRC16_Check(frame, len) == 0U)
+    {
+        return;
+    }
+
+    uint8_t funcCode = frame[1];
+    uint16_t startAddr = ((uint16_t)frame[2] << 8U) | frame[3];
+    uint16_t numRegs = ((uint16_t)frame[4] << 8U) | frame[5];
+
+    if (funcCode == 0x03U && (startAddr + numRegs) <= HOLDING_REG_SIZE)
+    {
+        uint8_t txFrame[32];
+        uint8_t byteCount = (uint8_t)(numRegs * 2U);
+
+        txFrame[0] = SLAVE_ID;
+        txFrame[1] = 0x03U;
+        txFrame[2] = byteCount;
+
+        for (uint16_t i = 0U; i < numRegs; i++)
+        {
+            uint16_t val = sensorData[startAddr + i];
+            txFrame[3U + i * 2U] = (uint8_t)((val >> 8U) & 0xFFU);
+            txFrame[4U + i * 2U] = (uint8_t)(val & 0xFFU);
+        }
+
+        uint16_t txCRC = Modbus_CRC16(txFrame, (uint16_t)(3U + byteCount));
+        txFrame[3U + byteCount] = (uint8_t)(txCRC & 0xFFU);
+        txFrame[4U + byteCount] = (uint8_t)((txCRC >> 8U) & 0xFFU);
+
+        RS485_SendFrame(&huart1, txFrame, (uint16_t)(5U + byteCount));
+        HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13); // Nháy LED báo đã phản hồi
+    }
+}
+
+/* Ngắt DMA + IDLE nhận Modbus trên USART1 */
+void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
+{
+    if (huart->Instance == USART1)
+    {
+        if (!(Size == 1U && rxBuffer[0] == 0x00U))
+        {
+            if (isFrameReceived == 0U && Size > 0U)
+            {
+                memcpy(modbusFrame, rxBuffer, Size);
+                frameLength = Size;
+                isFrameReceived = 1U;
+            }
+        }
+        RS485_StartReceive();
+    }
+}
+
+/* Khôi phục lỗi cho cổng USART1 */
+void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
+{
+    if (huart->Instance == USART1)
+    {
+        __HAL_UART_CLEAR_PEFLAG(huart);
+        __HAL_UART_CLEAR_FEFLAG(huart);
+        __HAL_UART_CLEAR_NEFLAG(huart);
+        __HAL_UART_CLEAR_OREFLAG(huart);
+
+        HAL_UART_DMAStop(huart);
+        RS485_StartReceive();
     }
 }
 /* USER CODE END 0 */
@@ -130,49 +217,72 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
+  MX_DMA_Init();
   MX_USART1_UART_Init();
   MX_USART2_UART_Init();
   MX_ADC1_Init();
   /* USER CODE BEGIN 2 */
-	// Hieu chuan ADC1 truoc khi doc ket qua chinh xac 
-	HAL_ADCEx_Calibration_Start(&hadc1);
+  /* Hiệu chuẩn ADC1 để đọc chính xác hơn */
+  HAL_ADCEx_Calibration_Start(&hadc1);
+
+  /* Khởi tạo bộ lọc EMA cho cảm biến áp suất */
+  A_Press_Init(&press_state);
 	
-	// Reset trang thai bo loc EMA ve ban dau
-	A_Press_Init(&press_state);
-	
-  Master_UART_InitRx();
+	Lefoo_Init(&lefoo_state);
+
+  /* Bắt đầu lắng nghe Modbus từ Master trên USART1 (PA9/PA10) */
+  RS485_StartReceive();
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
+    
   while (1)
   {
-    // Bat dau chuyen doi ADC1
-		HAL_ADC_Start(&hadc1);
-		
-		// Cho chuyen doi xong (timeout 10ms)
-		if(HAL_ADC_PollForConversion(&hadc1,10) == HAL_OK) {
-			uint16_t raw_adc = (uint16_t)HAL_ADC_GetValue(&hadc1);
-			
-			// Tinh ap suat: Volt + Pa(co loc nhieu)
-			press_result = A_Press_Calculate(&press_state, raw_adc);
-			
-			// Gan ket qua Ap suat vao typestuct
-			cam_bien.ap_suat = press_result.pa_filtered;
-			
-		} else {
-			cam_bien.ap_suat = 0;
-		}
-		HAL_ADC_Stop(&hadc1);
-		
-		cam_bien.cong_tac_gio = HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_0);
-		
-		HAL_Delay(100);
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    /* 1. Đọc áp suất (PA1) và công tắc gió (PA0) mỗi 100ms */
+    if ((HAL_GetTick() - last_sensor_tick) >= 100U)
+    {
+        last_sensor_tick = HAL_GetTick();
+
+        HAL_ADC_Start(&hadc1);
+        if (HAL_ADC_PollForConversion(&hadc1, 10) == HAL_OK)
+        {
+            uint16_t raw_adc = (uint16_t)HAL_ADC_GetValue(&hadc1);
+            press_result = A_Press_Calculate(&press_state, raw_adc);
+            cam_bien.ap_suat = press_result.pa_filtered;
+        }
+        HAL_ADC_Stop(&hadc1);
+
+        cam_bien.cong_tac_gio = (uint8_t)HAL_GPIO_ReadPin(cong_tac_gio_GPIO_Port, cong_tac_gio_Pin);
+        Slave_UpdateModbusRegisters();
+    }
+
+    /* 2. Đọc cảm biến Lefoo LFH10 mỗi 1000ms */
+    if ((HAL_GetTick() - last_lefoo_tick) >= 1000U)
+    {
+        last_lefoo_tick = HAL_GetTick();
+
+        lefoo_result = Lefoo_Read(&huart2, &lefoo_state);
+        if (lefoo_result.read_status == 1U)
+        {
+            cam_bien.nhiet_do = lefoo_result.temp_filtered;
+            cam_bien.do_am = lefoo_result.humi_filtered;
+            Slave_UpdateModbusRegisters();
+        }
+    }
+
+    /* 3. Kiểm tra và phản hồi ngay khi nhận được khung từ Modbus Poll / Master */
+    if (isFrameReceived == 1U)
+    {
+        Slave_CheckAndReply(modbusFrame, frameLength);
+        isFrameReceived = 0U;
+    }
   }
   /* USER CODE END 3 */
+
 }
 
 /**
@@ -335,6 +445,22 @@ static void MX_USART2_UART_Init(void)
 }
 
 /**
+  * Enable DMA controller clock
+  */
+static void MX_DMA_Init(void)
+{
+
+  /* DMA controller clock enable */
+  __HAL_RCC_DMA1_CLK_ENABLE();
+
+  /* DMA interrupt init */
+  /* DMA1_Channel5_IRQn interrupt configuration */
+  HAL_NVIC_SetPriority(DMA1_Channel5_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(DMA1_Channel5_IRQn);
+
+}
+
+/**
   * @brief GPIO Initialization Function
   * @param None
   * @retval None
@@ -373,95 +499,7 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
-void Master_UART_InitRx(void) {
-    HAL_UART_Receive_IT(&huart1, &s_nxt_byte, 1);
-    HAL_UART_Receive_IT(&huart2, &s_mb_byte, 1);
-}
 
-void Master_Nextion_SetNumber(uint16_t val) {
-    char cmd[32];
-    int len = snprintf(cmd, sizeof(cmd), "n0.val=%u", val);
-    uint8_t end_ff[3] = {0xFF, 0xFF, 0xFF};
-    HAL_UART_Transmit(&huart1, (uint8_t *)cmd, (uint16_t)len, 100);
-    HAL_UART_Transmit(&huart1, end_ff, 3, 100);
-}
-
-void Master_SendModbusRead(uint8_t slave_id, uint16_t reg_addr, uint16_t reg_cnt) {
-    uint8_t tx[8];
-    tx[0] = slave_id;
-    tx[1] = 0x03;
-    tx[2] = (uint8_t)(reg_addr >> 8);
-    tx[3] = (uint8_t)(reg_addr & 0xFF);
-    tx[4] = (uint8_t)(reg_cnt >> 8);
-    tx[5] = (uint8_t)(reg_cnt & 0xFF);
-
-    uint16_t crc = Modbus_CRC16(tx, 6);
-    tx[6] = (uint8_t)(crc & 0xFF);
-    tx[7] = (uint8_t)(crc >> 8);
-
-    RS485_SendFrame(&huart2, tx, 8);
-}
-
-void Master_ProcessModbusFrame(void) {
-    uint16_t len = s_mb_rx_idx;
-    s_mb_rx_idx = 0;
-
-    if (len < 7) return;
-    if (s_mb_rx_buf[0] != 0x01 || s_mb_rx_buf[1] != 0x03 || s_mb_rx_buf[2] != 0x02) return;
-
-    uint16_t crc_calc = Modbus_CRC16(s_mb_rx_buf, 5);
-    uint16_t crc_recv = (uint16_t)s_mb_rx_buf[5] | ((uint16_t)s_mb_rx_buf[6] << 8);
-    if (crc_calc != crc_recv) return;
-
-    uint16_t value = ((uint16_t)s_mb_rx_buf[3] << 8) | (uint16_t)s_mb_rx_buf[4];
-    Master_Nextion_SetNumber(value);
-}
-
-static void Master_ParseNextionByte(uint8_t b) {
-    if (s_nxt_idx < sizeof(s_nxt_buf)) {
-        s_nxt_buf[s_nxt_idx++] = b;
-    } else {
-        s_nxt_idx = 0;
-    }
-
-    // Khung yêu cầu từ nút b0: 5A A5 01 01 FF FF FF
-    if (s_nxt_idx >= 7 &&
-        s_nxt_buf[s_nxt_idx - 7] == 0x5A &&
-        s_nxt_buf[s_nxt_idx - 6] == 0xA5 &&
-        s_nxt_buf[s_nxt_idx - 5] == 0x01 &&
-        s_nxt_buf[s_nxt_idx - 4] == 0x01 &&
-        s_nxt_buf[s_nxt_idx - 3] == 0xFF &&
-        s_nxt_buf[s_nxt_idx - 2] == 0xFF &&
-        s_nxt_buf[s_nxt_idx - 1] == 0xFF) {
-        g_req_from_nextion = 1;
-        s_nxt_idx = 0;
-    }
-}
-
-void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
-    if (huart->Instance == USART1) {
-        Master_ParseNextionByte(s_nxt_byte);
-        HAL_UART_Receive_IT(&huart1, &s_nxt_byte, 1);
-    } else if (huart->Instance == USART2) {
-        if (s_mb_rx_idx < sizeof(s_mb_rx_buf)) {
-            s_mb_rx_buf[s_mb_rx_idx++] = s_mb_byte;
-        }
-        s_mb_last_tick = HAL_GetTick();
-        if (s_mb_rx_idx >= 7) {
-            g_slave_resp_ready = 1;
-        }
-        HAL_UART_Receive_IT(&huart2, &s_mb_byte, 1);
-    }
-}
-
-void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart) {
-    if (huart->Instance == USART1) {
-        HAL_UART_Receive_IT(&huart1, &s_nxt_byte, 1);
-    } else if (huart->Instance == USART2) {
-        s_mb_rx_idx = 0;
-        HAL_UART_Receive_IT(&huart2, &s_mb_byte, 1);
-    }
-}
 /* USER CODE END 4 */
 
 /**

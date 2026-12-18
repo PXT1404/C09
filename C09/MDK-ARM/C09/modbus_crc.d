@@ -1,1 +1,1 @@
-c09/modbus_crc.o: modbus_crc.c modbus_crc.h
+c09/modbus_crc.o: ..\Core\Src\modbus_crc.c ..\Core\Src\modbus_crc.h

@@ -15,6 +15,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include <string.h>
+#include "modbus_crc.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -46,9 +47,18 @@ uint8_t modbusFrame[RX_BUFFER_SIZE];
 volatile uint16_t frameLength = 0;
 volatile uint8_t isFrameReceived = 0;
 
+// Cau truc luu du lieu cua 1 slave
+typedef struct {
+	float temp;
+	float humi;
+	float press;
+	float uv;
+	uint8_t wind;
+} Data_Sensor_t;
+
 // Cấu trúc lưu trữ dữ liệu và trạng thái kết nối của từng Slave (ID từ 1 đến 10)
 typedef struct {
-    uint16_t regData[4];     // Lưu tối đa 4 thanh ghi dữ liệu cảm biến từ mỗi Slave
+    Data_Sensor_t data_sensor_t;
     uint8_t  isOnline;       // 1 = Kết nối tốt, 0 = Mất kết nối (Timeout)
     uint32_t errorCount;     // Đếm số lần lỗi CRC hoặc mất phản hồi
 } SlaveNode_t;
@@ -73,30 +83,6 @@ void Nextion_HandleString(const char *str);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
-/**
- * @brief  Tính mã kiểm tra lỗi CRC-16 chuẩn Modbus RTU
- */
-uint16_t Modbus_CRC16(uint8_t *buf, uint16_t len)
-{
-    uint16_t crc = 0xFFFF;
-    for (uint16_t pos = 0; pos < len; pos++)
-    {
-        crc ^= (uint16_t)buf[pos];
-        for (uint8_t i = 8; i != 0; i--)
-        {
-            if ((crc & 0x0001) != 0)
-            {
-                crc >>= 1;
-                crc ^= 0xA001;
-            }
-            else
-            {
-                crc >>= 1;
-            }
-        }
-    }
-    return crc; // Trả về CRC (Byte thấp truyền trước, Byte cao truyền sau)
-}
 
 /**
  * @brief  Gửi gói tin qua UART sang module RS485 tự động
@@ -126,27 +112,27 @@ void RS485_StartReceive(void)
 uint8_t Master_ReadHoldingRegisters(uint8_t slaveID, uint16_t startAddr, uint16_t numRegs)
 {
     uint8_t txFrame[8];
-    
+
     // 1. Đóng gói khung lệnh hỏi 8 byte
     txFrame[0] = slaveID;
     txFrame[1] = 0x03;                      // Mã hàm đọc thanh ghi
-    txFrame[2] = (startAddr >> 8) & 0xFF;   // Địa chỉ cao
-    txFrame[3] = startAddr & 0xFF;          // Địa chỉ thấp
-    txFrame[4] = (numRegs >> 8) & 0xFF;     // Số thanh ghi cao
-    txFrame[5] = numRegs & 0xFF;            // Số thanh ghi thấp
-    
+    txFrame[2] = (uint8_t)(startAddr >> 8); // Địa chỉ cao
+    txFrame[3] = (uint8_t)(startAddr & 0xFF);
+    txFrame[4] = (uint8_t)(numRegs >> 8);   // Số thanh ghi cao
+    txFrame[5] = (uint8_t)(numRegs & 0xFF);
+
     uint16_t crc = Modbus_CRC16(txFrame, 6);
-    txFrame[6] = crc & 0xFF;                // CRC Low byte
-    txFrame[7] = (crc >> 8) & 0xFF;         // CRC High byte
+    txFrame[6] = (uint8_t)(crc & 0xFF);     // CRC Low byte
+    txFrame[7] = (uint8_t)(crc >> 8);       // CRC High byte
 
     // 2. Xóa cờ nhận cũ và phát lệnh lên bus RS485
     isFrameReceived = 0;
     frameLength = 0;
     RS485_SendData(txFrame, 8);
 
-    // 3. Chờ Slave phản hồi trong tối đa 150ms
+    // 3. Chờ Slave phản hồi trong tối đa 250ms
     uint32_t startTick = HAL_GetTick();
-    while ((isFrameReceived == 0) && ((HAL_GetTick() - startTick) < 150))
+    while ((isFrameReceived == 0) && ((HAL_GetTick() - startTick) < 250))
     {
         // Chờ ngắt IDLE báo nhận xong gói tin
     }
@@ -155,29 +141,34 @@ uint8_t Master_ReadHoldingRegisters(uint8_t slaveID, uint16_t startAddr, uint16_
     if (isFrameReceived == 1)
     {
         isFrameReceived = 0;
-        
-        // Độ dài tối thiểu của gói phản hồi 0x03: ID(1) + Func(1) + ByteCount(1) + Data(2*numRegs) + CRC(2)
-        uint16_t expectedLen = 5 + (numRegs * 2);
-        if (frameLength >= expectedLen && modbusFrame[0] == slaveID && modbusFrame[1] == 0x03)
-        {
-            // Kiểm tra mã CRC-16 của gói nhận về
-            uint16_t receivedCRC = modbusFrame[expectedLen - 2] | (modbusFrame[expectedLen - 1] << 8);
-            uint16_t calcCRC = Modbus_CRC16(modbusFrame, expectedLen - 2);
 
-            if (receivedCRC == calcCRC)
+        uint16_t expectedLen = 5 + (numRegs * 2);
+        if (frameLength >= expectedLen &&
+            modbusFrame[0] == slaveID &&
+            modbusFrame[1] == 0x03 &&
+            modbusFrame[2] == (numRegs * 2) &&
+            Modbus_CRC16_Check(modbusFrame, expectedLen) == 1U)
+        {
+            for (uint16_t i = 0; i < numRegs; i++)
             {
-                // Giải mã dữ liệu từng thanh ghi 16-bit lưu vào mảng quản lý
-                for (uint16_t i = 0; i < numRegs; i++)
+                uint16_t raw_u16 = ((uint16_t)modbusFrame[3 + i * 2] << 8) | modbusFrame[4 + i * 2];
+                int16_t  raw_s16 = (int16_t)raw_u16;
+
+                switch (startAddr + i)
                 {
-                    slaveNodes[slaveID].regData[i] = (modbusFrame[3 + i * 2] << 8) | modbusFrame[4 + i * 2];
+                    case 0: slaveNodes[slaveID].data_sensor_t.temp  = (float)raw_s16 / 10.0f; break;
+                    case 1: slaveNodes[slaveID].data_sensor_t.humi  = (float)raw_s16 / 10.0f; break;
+                    case 2: slaveNodes[slaveID].data_sensor_t.press = (float)raw_s16 / 10.0f; break;
+                    case 3: slaveNodes[slaveID].data_sensor_t.uv    = (float)raw_s16 / 10.0f; break;
+                    case 4: slaveNodes[slaveID].data_sensor_t.wind  = (uint8_t)raw_u16;       break;
                 }
-                slaveNodes[slaveID].isOnline = 1;
-                return 1; // Thành công
             }
+            slaveNodes[slaveID].isOnline = 1;
+            return 1; // Đọc thành công
         }
     }
 
-    // Nếu quá 150ms không trả lời hoặc sai CRC
+    // 5. Nếu quá 250ms không trả lời hoặc sai CRC
     slaveNodes[slaveID].isOnline = 0;
     slaveNodes[slaveID].errorCount++;
     return 0;
@@ -252,26 +243,30 @@ int main(void)
   /* USER CODE END 2 */
 
   /* Infinite loop */
-  /* USER CODE BEGIN WHILE */
+    /* USER CODE BEGIN WHILE */
   while (1)
   {
-      // Quét lần lượt từ Slave ID = 1 đến Slave ID = 10
-      for (uint8_t id = 1; id <= MAX_SLAVES; id++)
-      {
-          // Đọc 2 thanh ghi đầu tiên (địa chỉ 0 và 1) của mỗi Slave
-          uint8_t status = Master_ReadHoldingRegisters(id, 0x0000, 2);
+    /* USER CODE END WHILE */
 
-          if (status == 1)
-          {
-              // Đọc thành công -> Nháy đèn LED PC13 báo hiệu
-              HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);
-          }
+    /* USER CODE BEGIN 3 */
+    // Quét lần lượt từ Slave ID = 1 đến Slave ID = 10
+    for (uint8_t id = 1; id <= MAX_SLAVES; id++)
+    {
+        // Đọc 5 thanh ghi (0x0000 đến 0x0004) của mỗi Slave
+        uint8_t status = Master_ReadHoldingRegisters(id, 0x0000, 5);
 
-          // Khoảng nghỉ 30ms giữa các lần hỏi để bus RS485 ổn định
-          HAL_Delay(1000);
-      }
+        if (status == 1)
+        {
+            // Đọc thành công -> Nháy đèn LED PC13 báo hiệu
+            HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);
+        }
+
+        // Nghỉ 50ms giữa các lần hỏi để bus RS485 ổn định
+        HAL_Delay(50);
+    }
   }
   /* USER CODE END 3 */
+
 }
 
 /**

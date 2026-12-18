@@ -1,5 +1,6 @@
 --cpu Cortex-M3
 "master\startup_stm32f103xb.o"
+"master\modbus_crc.o"
 "master\main.o"
 "master\gpio.o"
 "master\dma.o"

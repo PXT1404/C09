@@ -2,7 +2,7 @@
 /**
   ******************************************************************************
   * @file           : main.c (Slave)
-  * @brief          : STM32F1 Slave - Nextion (USART1) + Modbus RTU RS485 Auto (USART2)
+  * @brief          : STM32F1 Slave - Modbus RTU RS485 Auto (USART1)
   ******************************************************************************
   */
 /* USER CODE END Header */
@@ -19,11 +19,10 @@
 typedef struct {
     float nhiet_do;       // VD: 28.5 (°C)
     float do_am;          // VD: 65.2 (%)
-    float ap_suat;        // VD: 1013.25 (hPa)
+    float ap_suat;        // VD: 1013.25 (Pa)
     float cuong_do_uv;    // VD: 5.4 (chỉ số UV) hoặc dùng uint16_t nếu đọc ADC thô
     uint8_t cong_tac_gio; // Trạng thái 0 hoặc 1 (Tắt/Bật)
 } SensorData_t;
-
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
@@ -42,23 +41,19 @@ UART_HandleTypeDef huart2;
 DMA_HandleTypeDef hdma_usart1_rx;
 
 /* USER CODE BEGIN PV */
-#define SLAVE_ID         2      // C? d?nh ID c?a bo Slave n�y l� 3
+#define SLAVE_ID         2      // Cố định ID của bo Slave này là 2
 #define RX_BUFFER_SIZE   64
-#define HOLDING_REG_SIZE 4      // S? lu?ng thanh ghi d? li?u c?m bi?n c?a Slave 3
+#define HOLDING_REG_SIZE 4      // Số lượng thanh ghi dữ liệu cảm biến của Slave
 
-uint16_t sensorData[HOLDING_REG_SIZE] = {444, 333, 222, 111}; // V� d? 4 gi� tr? c?m bi?n
+uint16_t sensorData[HOLDING_REG_SIZE] = {444, 333, 222, 111}; // Ví dụ 4 giá trị cảm biến
 
 SensorData_t cam_bien = {0}; // Khởi tạo tất cả các giá trị ban đầu bằng 0
-// Bi?n ph?c v? Modbus RTU tr�n USART2 (DMA + IDLE)
+
+// Biến phục vụ Modbus RTU trên USART1 (DMA + IDLE)
 uint8_t rxBuffer[RX_BUFFER_SIZE];
 uint8_t modbusFrame[RX_BUFFER_SIZE];
 volatile uint16_t frameLength = 0;
 volatile uint8_t isFrameReceived = 0;
-
-// Bi?n ph?c v? m�n h�nh Nextion tr�n USART1 (Ng?t t?ng byte)
-uint8_t s_nxt_byte = 0;
-uint8_t s_nxt_frame[9];
-uint8_t s_nxt_pos = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -71,29 +66,26 @@ static void MX_USART2_UART_Init(void);
 uint16_t Modbus_CRC16(const uint8_t *buf, uint16_t len);
 void RS485_SendData(uint8_t *pData, uint16_t Size);
 void RS485_StartReceive(void);
-void Slave3_CheckAndReply(uint8_t *frame, uint16_t len);
-static void Slave_ParseNextionByte(uint8_t b);
+void Slave_CheckAndReply(uint8_t *frame, uint16_t len);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
-uint16_t Modbus_CRC16(const uint8_t *buf, uint16_t len)
-{
-    uint16_t crc = 0xFFFF;
-    for (uint16_t pos = 0; pos < len; pos++)
-    {
+uint16_t Modbus_CRC16(const uint8_t *buf, uint16_t len) {
+    uint16_t crc = 0xFFFFU;
+
+    if (buf == NULL) {
+        return 0U;
+    }
+
+    for (uint16_t pos = 0U; pos < len; pos++) {
         crc ^= (uint16_t)buf[pos];
-        for (uint8_t i = 8; i != 0; i--)
-        {
-            if ((crc & 0x0001) != 0)
-            {
-                crc >>= 1;
-                crc ^= 0xA001;
-            }
-            else
-            {
-                crc >>= 1;
+        for (uint8_t bit = 0U; bit < 8U; bit++) {
+            if ((crc & 0x0001U) != 0U) {
+                crc = (crc >> 1U) ^ 0xA001U;
+            } else {
+                crc >>= 1U;
             }
         }
     }
@@ -119,53 +111,20 @@ void RS485_StartReceive(void)
 }
 
 /**
- * @brief  Giải mã gói 9 byte từ Nextion (USART2) lưu vào sensorData[0]
- */
-static void Slave_ParseNextionByte(uint8_t b)
-{
-    if (s_nxt_pos == 0)
-    {
-        if (b == 0x5A) s_nxt_frame[s_nxt_pos++] = b;
-    }
-    else if (s_nxt_pos == 1)
-    {
-        if (b == 0xA5) s_nxt_frame[s_nxt_pos++] = b;
-        else s_nxt_pos = 0;
-    }
-    else
-    {
-        s_nxt_frame[s_nxt_pos++] = b;
-        if (s_nxt_pos == 9)
-        {
-            if (s_nxt_frame[6] == 0xFF && s_nxt_frame[7] == 0xFF && s_nxt_frame[8] == 0xFF)
-            {
-                uint32_t val = (uint32_t)s_nxt_frame[2]
-                             | ((uint32_t)s_nxt_frame[3] << 8)
-                             | ((uint32_t)s_nxt_frame[4] << 16)
-                             | ((uint32_t)s_nxt_frame[5] << 24);
-                if (val > 65535U) val = 65535U;
-                sensorData[0] = (uint16_t)val; 
-            }
-            s_nxt_pos = 0;
-        }
-    }
-}
-
-/**
- * @brief  Kiểm tra đúng Master gọi SLAVE_ID (3) thì phản hồi dữ liệu
+ * @brief  Kiểm tra đúng Master gọi SLAVE_ID thì phản hồi dữ liệu
  */
 void Slave_CheckAndReply(uint8_t *frame, uint16_t len)
 {
     if (len < 8 || frame[0] != SLAVE_ID)
     {
-        return; 
+        return;
     }
 
     uint16_t receivedCRC = frame[len - 2] | (frame[len - 1] << 8);
     uint16_t calcCRC = Modbus_CRC16(frame, len - 2);
     if (receivedCRC != calcCRC)
     {
-        return; 
+        return;
     }
 
     uint8_t funcCode = frame[1];
@@ -197,16 +156,6 @@ void Slave_CheckAndReply(uint8_t *frame, uint16_t len)
     }
 }
 
-/* Ngắt nhận 1 byte cho Nextion trên USART2 */
-void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
-{
-    if (huart->Instance == USART2)
-    {
-        Slave_ParseNextionByte(s_nxt_byte);
-        HAL_UART_Receive_IT(&huart2, &s_nxt_byte, 1);
-    }
-}
-
 /* Ngắt DMA + IDLE nhận Modbus trên USART1 */
 void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
 {
@@ -225,15 +174,10 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
     }
 }
 
-/* Khôi phục lỗi cho cả 2 cổng UART */
+/* Khôi phục lỗi cho cổng USART1 */
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 {
-    if (huart->Instance == USART2)
-    {
-        s_nxt_pos = 0;
-        HAL_UART_Receive_IT(&huart2, &s_nxt_byte, 1);
-    }
-    else if (huart->Instance == USART1)
+    if (huart->Instance == USART1)
     {
         __HAL_UART_CLEAR_PEFLAG(huart);
         __HAL_UART_CLEAR_FEFLAG(huart);
@@ -279,7 +223,7 @@ int main(void)
   MX_USART1_UART_Init();
   MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
-	RS485_StartReceive();                         // Lắng nghe Modbus Master trên USART1 (PA9/PA10)
+  RS485_StartReceive(); // Lắng nghe Modbus Master trên USART1 (PA9/PA10)
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -289,11 +233,11 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-		if (isFrameReceived == 1)
-      {
-          Slave_CheckAndReply(modbusFrame, frameLength);
-          isFrameReceived = 0;
-      }
+    if (isFrameReceived == 1)
+    {
+        Slave_CheckAndReply(modbusFrame, frameLength);
+        isFrameReceived = 0;
+    }
   }
   /* USER CODE END 3 */
 }

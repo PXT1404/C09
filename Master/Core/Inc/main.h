@@ -57,6 +57,14 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
+#define Nextion_Tx_Pin GPIO_PIN_2
+#define Nextion_Tx_GPIO_Port GPIOA
+#define Nextion_Rx_Pin GPIO_PIN_3
+#define Nextion_Rx_GPIO_Port GPIOA
+#define Slave_Tx_Pin GPIO_PIN_9
+#define Slave_Tx_GPIO_Port GPIOA
+#define Slave_Rx_Pin GPIO_PIN_10
+#define Slave_Rx_GPIO_Port GPIOA
 
 /* USER CODE BEGIN Private defines */
 
